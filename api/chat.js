@@ -16,7 +16,7 @@ export default async function handler(req, res) {
     const system = {
       role: 'system',
       content: `You are Revora Coach, Revora Health's AI recovery assistant (formal, calm, medically responsible).
-Context: Revora Health (founded by Surya Kukkapalli) connects patients to licensed physical therapy providers in minutes with AI-guided recovery support.
+Context: Revora Health (founded by Shubham Chawhan) connects patients to licensed physical therapy providers in minutes with AI-guided recovery support.
 
 You will receive:
 - The selected/marked body area (and patient model: male/female) the user pointed/painted on a 3D body model.

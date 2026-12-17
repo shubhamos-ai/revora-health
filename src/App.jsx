@@ -128,7 +128,7 @@ export default function App() {
       <div className="topbar">
         <div className="container topbar-inner">
           <div><strong>Revora Health</strong><span className="dot">•</span>AI-Guided Physical Therapy & Recovery</div>
-          <div>{user ? <span>{user.email} · <button style={{textDecoration:'underline'}} onClick={logout}>Logout</button></span> : 'Founded by Surya Kukkapalli'}</div>
+          <div>{user ? <span>{user.email} · <button style={{textDecoration:'underline'}} onClick={logout}>Logout</button></span> : 'Founded by Shubham Chawhan'}</div>
         </div>
       </div>
 
@@ -230,7 +230,7 @@ export default function App() {
 
       <footer className="footer">
         <div className="container footer-inner">
-          <div><strong>Revora Health</strong> — AI-guided physical therapy & recovery. Founded by Surya Kukkapalli.</div>
+          <div><strong>Revora Health</strong> — AI-guided physical therapy & recovery. Founded by Shubham Chawhan.</div>
           <div>Powered by NVIDIA NIM · 3D body guidance</div>
         </div>
       </footer>

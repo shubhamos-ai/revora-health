@@ -1,7 +1,7 @@
 # Revora Health
 
 **AI-guided physical therapy & recovery, connected to real care.**  
-Founded by **Surya Kukkapalli**.
+Founded by **Shubham Chawhan**.
 
 Revora Health helps people move from pain to a clear next step. Users mark the exact pain area on a 3D body model, describe symptoms by text or voice, and receive structured, safety-first AI guidance — with a path to connect to a licensed physical therapist in minutes.
 
@@ -134,7 +134,7 @@ Revora Health makes recovery continuous. Instead of waiting in pain between appo
 
 ## Author / Credit
 
-- **Founder:** Surya Kukkapalli
+- **Founder:** Shubham Chawhan
 - **Product/demo build:** Revora Health web prototype
 
 ## License
