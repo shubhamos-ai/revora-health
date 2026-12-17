@@ -194,6 +194,16 @@ export default function App() {
   )
 }
 
+const VIBGYOR = [
+  {name:'Red', value:'#e53935'},
+  {name:'Orange', value:'#fb8c00'},
+  {name:'Yellow', value:'#fdd835'},
+  {name:'Green', value:'#43a047'},
+  {name:'Blue', value:'#1e88e5'},
+  {name:'Indigo', value:'#3949ab'},
+  {name:'Violet', value:'#8e24aa'},
+]
+
 function SessionView({ session, onBack, onChange }) {
   const [modelType, setModelType] = useState(session.modelType || 'male')
   const [markers, setMarkers] = useState(session.markers || [])
@@ -204,11 +214,16 @@ function SessionView({ session, onBack, onChange }) {
   const [listening, setListening] = useState(false)
   const [voiceSupported, setVoiceSupported] = useState({ stt: false, tts: false })
   const [modelLoaded, setModelLoaded] = useState(false)
-  const [placing, setPlacing] = useState(false) // lock rotation, allow placing dot
+  const [placing, setPlacing] = useState(false) // lock rotation, allow drawing
   const [pendingMarker, setPendingMarker] = useState(null)
+  const [drawColor, setDrawColor] = useState('#e53935')
+  const [brushSize, setBrushSize] = useState(6)
+  const [hasDrawing, setHasDrawing] = useState(false)
   const chatRef = useRef(null)
   const recognitionRef = useRef(null)
   const viewerRef = useRef(null)
+  const drawCanvasRef = useRef(null)
+  const drawingRef = useRef({drawing:false, last:null})
 
   useEffect(() => { const SR = window.SpeechRecognition || window.webkitSpeechRecognition; setVoiceSupported({ stt: !!SR, tts: 'speechSynthesis' in window }) }, [])
   useEffect(() => { if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight }, [messages, loading])
@@ -230,46 +245,76 @@ function SessionView({ session, onBack, onChange }) {
 
   const getViewer = () => viewerRef.current
 
-  const captureSnapshot = async (marker) => {
+  const captureSnapshot = async (marker, includeDrawing=false) => {
     const viewer = getViewer(); if (!viewer) return null
     try {
-      const blob = await viewer.toBlob({ idealAspect: true, qualityArgument: 0.7, mimeType: 'image/jpeg' })
+      const blob = await viewer.toBlob({ idealAspect: true, qualityArgument: 0.8, mimeType: 'image/jpeg' })
       if (!blob) throw new Error('no blob')
       const url = URL.createObjectURL(blob)
       const img = new Image()
       await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url })
-      const maxW = 900; const scale = Math.min(1, maxW / img.width);
+      const maxW = 1000; const scale = Math.min(1, maxW / img.width);
       const canvas = document.createElement('canvas'); canvas.width = Math.round(img.width * scale); canvas.height = Math.round(img.height * scale)
       const ctx = canvas.getContext('2d'); ctx.drawImage(img,0,0,canvas.width,canvas.height)
-      // draw all markers
       const rect = viewer.getBoundingClientRect()
       const scaleX = canvas.width / rect.width; const scaleY = canvas.height / rect.height
+
+      // composite drawing overlay if requested
+      if (includeDrawing) {
+        const dc = drawCanvasRef.current
+        if (dc && dc.width > 0 && dc.height > 0) {
+          ctx.drawImage(dc, 0, 0, dc.width, dc.height, 0, 0, canvas.width, canvas.height)
+        }
+      }
+
+      // draw marker dot (for the saved point / or for explicit marker list)
       const list = marker ? [marker] : markers
       list.forEach((m, idx) => {
+        if (!m || (m.x == null || m.y == null)) return
         const mx = m.x * scaleX, my = m.y * scaleY
-        ctx.beginPath(); ctx.arc(mx,my,18,0,Math.PI*2); ctx.strokeStyle='#c1121f'; ctx.lineWidth=4; ctx.stroke()
-        ctx.beginPath(); ctx.arc(mx,my,5,0,Math.PI*2); ctx.fillStyle='#c1121f'; ctx.fill()
-        const label = `Pain point ${idx+1}`
-        ctx.font='bold 18px Arial'; const tw=ctx.measureText(label).width
-        const lx=Math.min(Math.max(mx-tw/2-10,8),img.width-tw-28); const ly=Math.max(my-34,28)
-        ctx.fillStyle='rgba(255,255,255,0.95)'; ctx.strokeStyle='#c1121f'; ctx.lineWidth=2
-        ctx.fillRect(lx,ly-22,tw+20,28); ctx.strokeRect(lx,ly-22,tw+20,28)
-        ctx.fillStyle='#c1121f'; ctx.fillText(label,lx+10,ly-3)
+        const color = m.color || '#c1121f'
+        ctx.beginPath(); ctx.arc(mx,my,14,0,Math.PI*2); ctx.strokeStyle=color; ctx.lineWidth=3; ctx.stroke()
+        ctx.beginPath(); ctx.arc(mx,my,4,0,Math.PI*2); ctx.fillStyle=color; ctx.fill()
+        const label = `Pain point ${marker ? (markers.length + 1) : (idx+1)}`
+        ctx.font='bold 16px Arial'; const tw=ctx.measureText(label).width
+        const lx=Math.min(Math.max(mx-tw/2-10,8),canvas.width-tw-28); const ly=Math.max(my-28,28)
+        ctx.fillStyle='rgba(255,255,255,0.95)'; ctx.strokeStyle=color; ctx.lineWidth=2
+        ctx.fillRect(lx,ly-22,tw+20,26); ctx.strokeRect(lx,ly-22,tw+20,26)
+        ctx.fillStyle=color; ctx.fillText(label,lx+10,ly-3)
       })
       URL.revokeObjectURL(url)
-      return canvas.toDataURL('image/jpeg', 0.75)
+      return canvas.toDataURL('image/jpeg', 0.8)
     } catch (e) { console.error('capture failed', e); return null }
+  }
+
+  const clearDrawCanvas = () => {
+    const c = drawCanvasRef.current; if (!c) return
+    const ctx = c.getContext('2d'); ctx.clearRect(0,0,c.width,c.height)
+    setHasDrawing(false)
+  }
+
+  const syncCanvasSize = () => {
+    const c = drawCanvasRef.current; const viewer = getViewer(); if (!c || !viewer) return
+    const rect = viewer.getBoundingClientRect()
+    const w = Math.round(rect.width); const h = Math.round(rect.height)
+    if (c.width !== w || c.height !== h) {
+      // preserve drawing
+      const tmp = document.createElement('canvas'); tmp.width=c.width; tmp.height=c.height
+      tmp.getContext('2d').drawImage(c,0,0)
+      c.width=w; c.height=h
+      c.getContext('2d').drawImage(tmp,0,0)
+    }
   }
 
   const handleModelClick = async (event) => {
     if (!placing) return
+    // don't place dot when drawing (handled by canvas); but keep as fallback if no drawing
     const viewer = getViewer(); if (!viewer) return
     const rect = viewer.getBoundingClientRect()
     const x = event.clientX - rect.left
     const y = event.clientY - rect.top
     let hit = null
     try { hit = viewer.positionAndNormalFromPoint ? viewer.positionAndNormalFromPoint(x,y) : null } catch(e){}
-    // fallback: if no 3D hit, still place a 2D marker (snapshot will show red dot)
     setPendingMarker({
       id: uid(), x, y,
       pos: hit?.position || null,
@@ -283,21 +328,30 @@ function SessionView({ session, onBack, onChange }) {
     if (viewer) viewer.removeAttribute('camera-controls') // lock rotation
     setPendingMarker(null)
     setPlacing(true)
+    setTimeout(() => { syncCanvasSize(); clearDrawCanvas(); }, 50)
   }
   const cancelPlacing = () => {
     const viewer = getViewer()
     if (viewer) viewer.setAttribute('camera-controls','')
     setPendingMarker(null)
+    clearDrawCanvas()
     setPlacing(false)
   }
   const confirmMarker = async () => {
-    if (!pendingMarker) return
-    const imageDataUrl = await captureSnapshot(pendingMarker)
-    const m = { ...pendingMarker, imageDataUrl, createdAt: nowStr() }
+    if (!pendingMarker && !hasDrawing) return
+    const viewer = getViewer(); if (!viewer) return
+    // make a marker position (center of drawing if no click point)
+    let marker = pendingMarker
+    if (!marker) {
+      const rect = viewer.getBoundingClientRect()
+      marker = { id: uid(), x: rect.width/2, y: rect.height/2, pos:null, normal:null, fallback:true }
+    }
+    const imageDataUrl = await captureSnapshot(marker, true)
+    const m = { ...marker, imageDataUrl, createdAt: nowStr(), color: drawColor }
     setMarkers(prev => [...prev, m])
-    const viewer = getViewer()
-    if (viewer) viewer.setAttribute('camera-controls','')
+    viewer.setAttribute('camera-controls','')
     setPendingMarker(null)
+    clearDrawCanvas()
     setPlacing(false)
   }
 
@@ -434,52 +488,104 @@ function SessionView({ session, onBack, onChange }) {
             </div>
             <div className="panel-body body-wrap">
               <div className="body-instruction"><strong>Tip:</strong> Drag to rotate, scroll to zoom, click to mark. Rotate to another side and click again for multiple pain areas.</div>
-              <div className="model-wrap" onContextMenu={(e)=>e.preventDefault()} style={{cursor: placing ? 'crosshair' : 'grab'}}
-                onClick={(e) => {
-                  // fallback click handler (in case pointer events were swallowed)
-                  if (!placing) return;
-                  if (e.target.closest('button')) return;
-                  // debounce: if pendingMarker was just set by pointerup, this is fine (will just move it)
-                  handleModelClick(e);
-                }}
-              >
+              <div className="model-wrap" onContextMenu={(e)=>e.preventDefault()} style={{cursor: placing ? 'crosshair' : 'grab'}}>
                 <model-viewer ref={viewerRef} style={{width:'100%',height:'560px',background:'#f8f8f8'}}>
                   {markers.map((m,i)=> m.pos && m.normal ? (
                     <button key={m.id} slot={`hotspot-m${i}`} className="hotspot"
                       data-position={`${m.pos.x}m ${m.pos.y}m ${m.pos.z}m`}
                       data-normal={`${m.normal.x}m ${m.normal.y}m ${m.normal.z}m`}>
-                      <span className="hotspot-dot"></span>
+                      <span className="hotspot-dot" style={{background: m.color || '#c1121f'}}></span>
                     </button>
                   ) : null)}
-                  {pendingMarker && pendingMarker.pos && pendingMarker.normal && (
-                    <button slot="hotspot-pending" className="hotspot"
-                      data-position={`${pendingMarker.pos.x}m ${pendingMarker.pos.y}m ${pendingMarker.pos.z}m`}
-                      data-normal={`${pendingMarker.normal.x}m ${pendingMarker.normal.y}m ${pendingMarker.normal.z}m`}>
-                      <span className="hotspot-dot pending"></span>
-                    </button>
-                  )}
                 </model-viewer>
-                {/* 2D fallback marker overlay (always shows where user clicked) */}
-                {pendingMarker && (
-                  <div style={{position:'absolute', left: pendingMarker.x-12, top: pendingMarker.y-12, width:24, height:24, borderRadius:'50%', border:'3px solid #c1121f', background:'rgba(193,18,31,0.18)', pointerEvents:'none', boxShadow:'0 0 0 3px #fff'}}>
-                    <div style={{position:'absolute', left:7, top:7, width:4, height:4, borderRadius:'50%', background:'#c1121f'}}></div>
-                  </div>
-                )}
+
+                {/* drawing canvas overlay */}
+                <canvas
+                  ref={drawCanvasRef}
+                  style={{
+                    position:'absolute', left:0, top:0, width:'100%', height:'100%',
+                    zIndex: 5,
+                    pointerEvents: placing ? 'auto' : 'none',
+                    cursor: placing ? 'crosshair' : 'default',
+                    touchAction: 'none'
+                  }}
+                  onPointerDown={(e) => {
+                    if (!placing) return;
+                    e.preventDefault();
+                    syncCanvasSize();
+                    const c = drawCanvasRef.current; if(!c) return;
+                    const rect = c.getBoundingClientRect();
+                    const x = e.clientX - rect.left; const y = e.clientY - rect.top;
+                    drawingRef.current = { drawing:true, last:{x,y}, moved:false, start:{x,y} };
+                    // place/preview marker position too
+                    handleModelClick(e);
+                    c.setPointerCapture?.(e.pointerId);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!placing || !drawingRef.current.drawing) return;
+                    const c = drawCanvasRef.current; if(!c) return;
+                    const rect = c.getBoundingClientRect();
+                    const x = e.clientX - rect.left; const y = e.clientY - rect.top;
+                    const ctx = c.getContext('2d');
+                    const last = drawingRef.current.last || {x,y};
+                    ctx.strokeStyle = drawColor;
+                    ctx.lineWidth = brushSize;
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    ctx.beginPath();
+                    ctx.moveTo(last.x, last.y);
+                    ctx.lineTo(x, y);
+                    ctx.stroke();
+                    drawingRef.current.last = {x,y};
+                    if (Math.abs(x - drawingRef.current.start.x) > 2 || Math.abs(y - drawingRef.current.start.y) > 2) drawingRef.current.moved = true;
+                    if (!hasDrawing) setHasDrawing(true);
+                  }}
+                  onPointerUp={(e) => {
+                    if (!placing) return;
+                    const c = drawCanvasRef.current;
+                    if (c) { const rect=c.getBoundingClientRect(); const x=e.clientX-rect.left; const y=e.clientY-rect.top;
+                      // if just a dot click, draw a dot
+                      if (!drawingRef.current.moved) {
+                        const ctx=c.getContext('2d'); ctx.fillStyle=drawColor; ctx.beginPath(); ctx.arc(x,y,Math.max(3,brushSize/2),0,Math.PI*2); ctx.fill(); setHasDrawing(true);
+                      }
+                    }
+                    drawingRef.current = {drawing:false,last:null,moved:false,start:null};
+                  }}
+                  onPointerLeave={() => { drawingRef.current = {drawing:false,last:null,moved:false,start:null}; }}
+                />
+
                 {!modelLoaded && <div className="model-loading">Loading 3D model...</div>}
-                {placing && <div className="lock-banner">{pendingMarker ? 'Marker placed. Click “Done” to save, or click another spot to move it.' : 'View locked. Click on the body to place a marker.'}</div>}
+                {placing && <div className="lock-banner">{hasDrawing || pendingMarker ? 'Marking added. You can draw more, then click “Done” to save.' : 'View locked. Draw on the pain area (or click to place a dot).'}</div>}
               </div>
 
-              <div style={{display:'flex', gap:10, flexWrap:'wrap', marginTop:14, width:'100%'}}>
+              <div style={{display:'flex', gap:10, flexWrap:'wrap', marginTop:14, width:'100%', alignItems:'center'}}>
                 {!placing ? (
-                  <button className="btn-primary" style={{width:'auto'}} onClick={startPlacing}>Lock view & place marker</button>
+                  <button className="btn-primary" style={{width:'auto'}} onClick={startPlacing}>Lock view & mark pain area</button>
                 ) : (
                   <>
-                    <button className="btn-primary" style={{width:'auto'}} onClick={confirmMarker} disabled={!pendingMarker}>Done (save marker)</button>
+                    <button className="btn-primary" style={{width:'auto'}} onClick={confirmMarker} disabled={!pendingMarker && !hasDrawing}>Done (save mark)</button>
+                    <button className="btn-secondary" onClick={clearDrawCanvas}>Clear drawing</button>
                     <button className="btn-secondary" onClick={cancelPlacing}>Cancel</button>
                   </>
                 )}
                 {markers.length>0 && !placing && <button className="btn-secondary" onClick={clearMarkers}>Clear all</button>}
               </div>
+
+              {placing && (
+                <div style={{width:'100%', marginTop:12, padding:'12px 14px', border:'1px solid #e3e3e3', background:'#fafafa'}}>
+                  <div style={{fontSize:12, fontWeight:700, marginBottom:8, color:'#333'}}>MARKER COLOR (VIBGYOR)</div>
+                  <div style={{display:'flex', gap:8, flexWrap:'wrap', alignItems:'center'}}>
+                    {VIBGYOR.map(c => (
+                      <button key={c.name} onClick={() => setDrawColor(c.value)} title={c.name}
+                        style={{width:28, height:28, borderRadius:'50%', background:c.value, border: drawColor===c.value ? '3px solid #111' : '2px solid #fff', boxShadow:'0 0 0 1px #bbb', cursor:'pointer'}} />
+                    ))}
+                    <span style={{fontSize:12, color:'#666', marginLeft:8}}>{VIBGYOR.find(c=>c.value===drawColor)?.name || 'Color'}</span>
+                    <label style={{fontSize:12, color:'#666', marginLeft:'auto', display:'flex', alignItems:'center', gap:8}}>Brush
+                      <input type="range" min="3" max="18" value={brushSize} onChange={e=>setBrushSize(Number(e.target.value))} />
+                    </label>
+                  </div>
+                </div>
+              )}
 
               <div className="selected-readout" style={{width:'100%'}}>
                 <div>
