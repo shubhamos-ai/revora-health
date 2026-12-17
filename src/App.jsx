@@ -269,8 +269,13 @@ function SessionView({ session, onBack, onChange }) {
     const y = event.clientY - rect.top
     let hit = null
     try { hit = viewer.positionAndNormalFromPoint ? viewer.positionAndNormalFromPoint(x,y) : null } catch(e){}
-    if (!hit) return // only mark actual body surface
-    setPendingMarker({ id: uid(), x, y, pos: hit.position, normal: hit.normal })
+    // fallback: if no 3D hit, still place a 2D marker (snapshot will show red dot)
+    setPendingMarker({
+      id: uid(), x, y,
+      pos: hit?.position || null,
+      normal: hit?.normal || null,
+      fallback: !hit
+    })
   }
 
   const startPlacing = () => {
@@ -324,12 +329,42 @@ function SessionView({ session, onBack, onChange }) {
     viewer.addEventListener('contextmenu', prevent)
     const onLoad = () => setModelLoaded(true)
     viewer.addEventListener('load', onLoad)
+    if (viewer.loaded) setModelLoaded(true)
+
     let down = null
-    const onDown = (e) => { down = {x:e.clientX,y:e.clientY} }
-    const onUp = (e) => { if(!down) return; const dx=Math.abs(e.clientX-down.x), dy=Math.abs(e.clientY-down.y); down=null; if(dx<6&&dy<6) handleModelClick(e) }
+    const onDown = (e) => { down = {x:e.clientX,y:e.clientY, t:Date.now()} }
+    const onUp = (e) => {
+      if (!down) return
+      const dx = Math.abs(e.clientX - down.x)
+      const dy = Math.abs(e.clientY - down.y)
+      const dt = Date.now() - down.t
+      down = null
+      if (dx < 8 && dy < 8 && dt < 800) handleModelClick(e)
+    }
     viewer.addEventListener('pointerdown', onDown)
     viewer.addEventListener('pointerup', onUp)
-    return () => { viewer.removeEventListener('contextmenu', prevent); viewer.removeEventListener('load', onLoad); viewer.removeEventListener('pointerdown', onDown); viewer.removeEventListener('pointerup', onUp) }
+    // also listen on window-level for pointerup in case viewer swallows it
+    const onUpWindow = (e) => {
+      if (!down) return
+      // only if target is inside viewer/wrapper
+      const rect = viewer.getBoundingClientRect()
+      const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom
+      if (!inside) { down = null; return }
+      const dx = Math.abs(e.clientX - down.x)
+      const dy = Math.abs(e.clientY - down.y)
+      const dt = Date.now() - down.t
+      down = null
+      if (dx < 8 && dy < 8 && dt < 800) handleModelClick(e)
+    }
+    window.addEventListener('pointerup', onUpWindow)
+
+    return () => {
+      viewer.removeEventListener('contextmenu', prevent)
+      viewer.removeEventListener('load', onLoad)
+      viewer.removeEventListener('pointerdown', onDown)
+      viewer.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointerup', onUpWindow)
+    }
   }, [placing, pendingMarker, markers, modelType]) // eslint-disable-line
 
   const removeMarker = (id) => setMarkers(prev => prev.filter(m=>m.id!==id))
@@ -399,7 +434,15 @@ function SessionView({ session, onBack, onChange }) {
             </div>
             <div className="panel-body body-wrap">
               <div className="body-instruction"><strong>Tip:</strong> Drag to rotate, scroll to zoom, click to mark. Rotate to another side and click again for multiple pain areas.</div>
-              <div className="model-wrap" onContextMenu={(e)=>e.preventDefault()} style={{cursor: placing ? 'crosshair' : 'grab'}}>
+              <div className="model-wrap" onContextMenu={(e)=>e.preventDefault()} style={{cursor: placing ? 'crosshair' : 'grab'}}
+                onClick={(e) => {
+                  // fallback click handler (in case pointer events were swallowed)
+                  if (!placing) return;
+                  if (e.target.closest('button')) return;
+                  // debounce: if pendingMarker was just set by pointerup, this is fine (will just move it)
+                  handleModelClick(e);
+                }}
+              >
                 <model-viewer ref={viewerRef} style={{width:'100%',height:'560px',background:'#f8f8f8'}}>
                   {markers.map((m,i)=> m.pos && m.normal ? (
                     <button key={m.id} slot={`hotspot-m${i}`} className="hotspot"
@@ -416,6 +459,12 @@ function SessionView({ session, onBack, onChange }) {
                     </button>
                   )}
                 </model-viewer>
+                {/* 2D fallback marker overlay (always shows where user clicked) */}
+                {pendingMarker && (
+                  <div style={{position:'absolute', left: pendingMarker.x-12, top: pendingMarker.y-12, width:24, height:24, borderRadius:'50%', border:'3px solid #c1121f', background:'rgba(193,18,31,0.18)', pointerEvents:'none', boxShadow:'0 0 0 3px #fff'}}>
+                    <div style={{position:'absolute', left:7, top:7, width:4, height:4, borderRadius:'50%', background:'#c1121f'}}></div>
+                  </div>
+                )}
                 {!modelLoaded && <div className="model-loading">Loading 3D model...</div>}
                 {placing && <div className="lock-banner">{pendingMarker ? 'Marker placed. Click “Done” to save, or click another spot to move it.' : 'View locked. Click on the body to place a marker.'}</div>}
               </div>
