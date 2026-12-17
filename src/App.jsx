@@ -1,0 +1,407 @@
+import { useEffect, useRef, useState } from 'react'
+
+const MODELS = {
+  male: '/models/male.glb',
+  female: '/models/female.glb',
+}
+
+const uid = () => Math.random().toString(36).slice(2, 10)
+const nowStr = () => new Date().toLocaleString()
+
+function loadUsers() {
+  try { return JSON.parse(localStorage.getItem('revora_users') || '{}') } catch { return {} }
+}
+function saveUsers(u) { localStorage.setItem('revora_users', JSON.stringify(u)) }
+function sessionsKey(email) { return `revora_sessions_${email.toLowerCase()}` }
+function loadSessions(email) {
+  try { return JSON.parse(localStorage.getItem(sessionsKey(email)) || '[]') } catch { return [] }
+}
+function saveSessions(email, sessions) { localStorage.setItem(sessionsKey(email), JSON.stringify(sessions)) }
+
+export default function App() {
+  const [user, setUser] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('revora_user') || 'null') } catch { return null }
+  })
+  const [view, setView] = useState(user ? 'sessions' : 'login')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [authErr, setAuthErr] = useState('')
+  const [sessions, setSessions] = useState([])
+  const [current, setCurrent] = useState(null)
+
+  useEffect(() => { if (user) { setSessions(loadSessions(user.email)); setView('sessions') } }, [user])
+
+  const login = (e) => {
+    e.preventDefault()
+    setAuthErr('')
+    const em = email.trim().toLowerCase()
+    if (!em || !em.includes('@') || password.length < 4) { setAuthErr('Enter a valid email and a password (min 4 characters).'); return }
+    const users = loadUsers()
+    if (users[em] && users[em].password !== password) { setAuthErr('Incorrect password for this email (mock auth).'); return }
+    users[em] = { email: em, password }
+    saveUsers(users)
+    localStorage.setItem('revora_user', JSON.stringify({ email: em }))
+    setUser({ email: em })
+  }
+  const logout = () => {
+    localStorage.removeItem('revora_user')
+    setUser(null); setCurrent(null); setView('login'); setEmail(''); setPassword('')
+  }
+
+  const createSession = () => {
+    const s = { id: uid(), createdAt: new Date().toISOString(), createdLabel: nowStr(), modelType: 'male', markers: [], messages: [
+      { role: 'assistant', text: "Welcome to your Revora session. Choose a body model, rotate it, and click the exact area of discomfort. Add one or more marked points (from different angles if needed), then describe your concern." }
+    ] }
+    const next = [s, ...sessions]
+    setSessions(next); saveSessions(user.email, next)
+    setCurrent(s); setView('session')
+  }
+  const openSession = (s) => { setCurrent(s); setView('session') }
+  const deleteSession = (id) => {
+    const next = sessions.filter(s => s.id !== id)
+    setSessions(next); saveSessions(user.email, next)
+  }
+  const persistCurrent = (patch) => {
+    setCurrent(prev => {
+      const updated = { ...prev, ...patch }
+      setSessions(old => {
+        const next = old.map(s => s.id === updated.id ? updated : s)
+        saveSessions(user.email, next)
+        return next
+      })
+      return updated
+    })
+  }
+
+  return (
+    <div>
+      <div className="topbar">
+        <div className="container topbar-inner">
+          <div><strong>Revora Health</strong><span className="dot">•</span>AI-Guided Physical Therapy & Recovery</div>
+          <div>{user ? <span>{user.email} · <button style={{textDecoration:'underline'}} onClick={logout}>Logout</button></span> : 'Founded by Surya Kukkapalli'}</div>
+        </div>
+      </div>
+
+      <header className="header">
+        <div className="container header-inner">
+          <div className="brand">
+            <div className="brand-mark">R</div>
+            <div>
+              <h1>Revora <span>Health</span></h1>
+              <p>Connected care beyond the clinic</p>
+            </div>
+          </div>
+          <div className="header-right">
+            {user && view !== 'sessions' && <button className="btn-secondary" onClick={() => setView('sessions')}>← Sessions</button>}
+            <div className="badge"><span className="live"></span>Secure AI-assisted guidance</div>
+          </div>
+        </div>
+      </header>
+
+      {!user && view === 'login' && (
+        <main className="auth-wrap">
+          <div className="container" style={{display:'grid', placeItems:'center'}}>
+            <form className="auth-card" onSubmit={login}>
+              <h2>Sign in</h2>
+              <p>Access your Revora recovery sessions. (Mock sign-in for demo.)</p>
+              {authErr && <div style={{marginBottom:16, padding:'12px 14px', background:'#fdebec', color:'#9b0f19', fontSize:13}}>{authErr}</div>}
+              <div className="field">
+                <label>Email</label>
+                <input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com" required />
+              </div>
+              <div className="field">
+                <label>Password</label>
+                <input type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Enter password" required />
+              </div>
+              <button className="btn-primary" type="submit">Continue</button>
+              <div className="muted-note">Demo only: credentials are stored locally in your browser (mock auth). Do not use a real password.</div>
+            </form>
+          </div>
+        </main>
+      )}
+
+      {user && view === 'sessions' && (
+        <main className="sessions-wrap">
+          <div className="container">
+            <div className="sessions-head">
+              <div>
+                <h2>Your sessions</h2>
+                <p>Review previous sessions or start a new one.</p>
+              </div>
+              <button className="btn-primary" style={{width:'auto'}} onClick={createSession}>+ Create new session</button>
+            </div>
+            {sessions.length === 0 ? (
+              <div className="empty">No sessions yet. Create a new session to begin.</div>
+            ) : (
+              <div className="session-list">
+                {sessions.map(s => (
+                  <div className="session-item" key={s.id}>
+                    <div>
+                      <h4>Session — {s.createdLabel}</h4>
+                      <p>{s.modelType === 'female' ? 'Female' : 'Male'} model · {s.markers?.length || 0} marked point(s) · {s.messages?.length || 0} messages</p>
+                    </div>
+                    <div className="session-actions">
+                      <button className="btn-secondary" onClick={() => openSession(s)}>Open</button>
+                      <button className="btn-secondary" onClick={() => deleteSession(s.id)}>Delete</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </main>
+      )}
+
+      {user && view === 'session' && current && (
+        <SessionView
+          key={current.id}
+          session={current}
+          onBack={() => { setSessions(loadSessions(user.email)); setView('sessions') }}
+          onChange={persistCurrent}
+        />
+      )}
+
+      <footer className="footer">
+        <div className="container footer-inner">
+          <div><strong>Revora Health</strong> — AI-guided physical therapy & recovery. Founded by Surya Kukkapalli.</div>
+          <div>Powered by NVIDIA NIM · 3D body guidance</div>
+        </div>
+      </footer>
+    </div>
+  )
+}
+
+function SessionView({ session, onBack, onChange }) {
+  const [modelType, setModelType] = useState(session.modelType || 'male')
+  const [markers, setMarkers] = useState(session.markers || [])
+  const [messages, setMessages] = useState(session.messages || [])
+  const [input, setInput] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [voiceReply, setVoiceReply] = useState(false)
+  const [listening, setListening] = useState(false)
+  const [voiceSupported, setVoiceSupported] = useState({ stt: false, tts: false })
+  const [modelLoaded, setModelLoaded] = useState(false)
+  const chatRef = useRef(null)
+  const recognitionRef = useRef(null)
+  const viewerRef = useRef(null)
+
+  useEffect(() => { const SR = window.SpeechRecognition || window.webkitSpeechRecognition; setVoiceSupported({ stt: !!SR, tts: 'speechSynthesis' in window }) }, [])
+  useEffect(() => { if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight }, [messages, loading])
+  useEffect(() => { onChange({ modelType, markers, messages }) }, [modelType, markers, messages]) // eslint-disable-line
+
+  const speak = (text) => { if (!('speechSynthesis' in window)) return; window.speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang='en-US'; window.speechSynthesis.speak(u) }
+  const stopSpeaking = () => { if ('speechSynthesis' in window) window.speechSynthesis.cancel() }
+
+  const toggleListen = () => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SR) return
+    if (listening) { recognitionRef.current?.stop(); setListening(false); return }
+    const rec = new SR(); rec.lang='en-US'; rec.interimResults=true; rec.continuous=false
+    let finalText=''
+    rec.onresult = (e) => { let interim=''; for(let i=e.resultIndex;i<e.results.length;i++){ const t=e.results[i][0].transcript; if(e.results[i].isFinal) finalText+=t; else interim+=t } setInput(prev => (prev.replace(/\s*\[listening\.\.\.\].*$/,'') + ' ' + (finalText||interim)).trim()) }
+    rec.onerror = () => setListening(false); rec.onend = () => setListening(false)
+    recognitionRef.current = rec; setListening(true); rec.start()
+  }
+
+  const getViewer = () => viewerRef.current
+
+  const captureSnapshot = async (marker) => {
+    const viewer = getViewer(); if (!viewer) return null
+    try {
+      const blob = await viewer.toBlob({ idealAspect: true, qualityArgument: 0.7, mimeType: 'image/jpeg' })
+      if (!blob) throw new Error('no blob')
+      const url = URL.createObjectURL(blob)
+      const img = new Image()
+      await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url })
+      const maxW = 900; const scale = Math.min(1, maxW / img.width);
+      const canvas = document.createElement('canvas'); canvas.width = Math.round(img.width * scale); canvas.height = Math.round(img.height * scale)
+      const ctx = canvas.getContext('2d'); ctx.drawImage(img,0,0,canvas.width,canvas.height)
+      // draw all markers
+      const rect = viewer.getBoundingClientRect()
+      const scaleX = canvas.width / rect.width; const scaleY = canvas.height / rect.height
+      const list = marker ? [marker] : markers
+      list.forEach((m, idx) => {
+        const mx = m.x * scaleX, my = m.y * scaleY
+        ctx.beginPath(); ctx.arc(mx,my,18,0,Math.PI*2); ctx.strokeStyle='#c1121f'; ctx.lineWidth=4; ctx.stroke()
+        ctx.beginPath(); ctx.arc(mx,my,5,0,Math.PI*2); ctx.fillStyle='#c1121f'; ctx.fill()
+        const label = `Pain point ${idx+1}`
+        ctx.font='bold 18px Arial'; const tw=ctx.measureText(label).width
+        const lx=Math.min(Math.max(mx-tw/2-10,8),img.width-tw-28); const ly=Math.max(my-34,28)
+        ctx.fillStyle='rgba(255,255,255,0.95)'; ctx.strokeStyle='#c1121f'; ctx.lineWidth=2
+        ctx.fillRect(lx,ly-22,tw+20,28); ctx.strokeRect(lx,ly-22,tw+20,28)
+        ctx.fillStyle='#c1121f'; ctx.fillText(label,lx+10,ly-3)
+      })
+      URL.revokeObjectURL(url)
+      return canvas.toDataURL('image/jpeg', 0.75)
+    } catch (e) { console.error('capture failed', e); return null }
+  }
+
+  const handleModelClick = async (event) => {
+    const viewer = getViewer(); if (!viewer) return
+    const rect = viewer.getBoundingClientRect()
+    const x = event.clientX - rect.left
+    const y = event.clientY - rect.top
+    let hit = null
+    try { hit = viewer.positionAndNormalFromPoint ? viewer.positionAndNormalFromPoint(x,y) : null } catch(e){}
+    if (!hit) return // only mark actual body surface
+    const marker = { id: uid(), x, y, pos: hit.position, normal: hit.normal }
+    // capture image for this marker from current view
+    const imageDataUrl = await captureSnapshot(marker)
+    const m = { ...marker, imageDataUrl, createdAt: nowStr() }
+    setMarkers(prev => [...prev, m])
+  }
+
+  useEffect(() => {
+    const viewer = getViewer(); if (!viewer) return
+    // set attributes
+    viewer.setAttribute('src', MODELS[modelType])
+    viewer.setAttribute('alt', `${modelType} 3D body model`)
+    viewer.setAttribute('camera-controls','')
+    viewer.setAttribute('shadow-intensity','0.7')
+    viewer.setAttribute('exposure','0.95')
+    viewer.setAttribute('camera-orbit','0deg 85deg 2.6m')
+    viewer.setAttribute('min-camera-orbit','auto auto 1.8m')
+    viewer.setAttribute('max-camera-orbit','auto auto 4.5m')
+    viewer.setAttribute('field-of-view','30deg')
+    viewer.setAttribute('interaction-prompt','none')
+    // prevent context menu/download
+    const prevent = (e) => e.preventDefault()
+    viewer.addEventListener('contextmenu', prevent)
+
+    const onLoad = () => setModelLoaded(true)
+    viewer.addEventListener('load', onLoad)
+    let down = null
+    const onDown = (e) => { down = {x:e.clientX,y:e.clientY} }
+    const onUp = (e) => { if(!down) return; const dx=Math.abs(e.clientX-down.x), dy=Math.abs(e.clientY-down.y); down=null; if(dx<6&&dy<6) handleModelClick(e) }
+    viewer.addEventListener('pointerdown', onDown)
+    viewer.addEventListener('pointerup', onUp)
+    return () => { viewer.removeEventListener('contextmenu', prevent); viewer.removeEventListener('load', onLoad); viewer.removeEventListener('pointerdown', onDown); viewer.removeEventListener('pointerup', onUp) }
+  }, [modelType, markers]) // eslint-disable-line
+
+  const removeMarker = (id) => setMarkers(prev => prev.filter(m=>m.id!==id))
+  const clearMarkers = () => setMarkers([])
+
+  const switchModel = (type) => { setModelType(type); setMarkers([]); setModelLoaded(false) }
+
+  const send = async () => {
+    const text = input.trim()
+    if (!text || loading) return
+    if (markers.length === 0) {
+      setMessages(prev => [...prev, { role:'assistant', text:'Please click on the 3D model to mark at least one pain area (you can rotate and add multiple points), then describe your concern.' }])
+      return
+    }
+    const userMsg = { role:'user', text:`Body model: ${modelType}\nMarked pain points: ${markers.length}\nMessage: ${text}` }
+    const history = [...messages, userMsg]
+    setMessages(history); setInput(''); setLoading(true)
+    try {
+      // send up to 2 marker images (screenshots) to keep payload small
+      const images = markers.map(m=>m.imageDataUrl).filter(Boolean).slice(0,2)
+      // also capture a current overview shot with all markers
+      const overview = await captureSnapshot(null)
+      const allImages = overview ? [overview, ...images.filter(i=>i!==overview)].slice(0,2) : images
+      const res = await fetch('/api/chat', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          bodyPart: `User-marked pain area(s) on ${modelType} 3D body model (${markers.length} point(s), marked with red circles).`,
+          userMessage: text,
+          imageDataUrl: allImages[0] || null,
+          images: allImages, // extra images
+          messages: history.map(m=>({role:m.role, content:m.text}))
+        })
+      })
+      const data = await res.json()
+      const reply = data.reply || data.error || "Sorry, I couldn't generate a response. Please try again."
+      setMessages(prev => [...prev, { role:'assistant', text: reply }])
+      if (voiceReply) speak(reply)
+    } catch (e) {
+      const errMsg = "I'm having trouble connecting right now. Please try again in a moment."
+      setMessages(prev => [...prev, { role:'assistant', text: errMsg }])
+      if (voiceReply) speak(errMsg)
+    } finally { setLoading(false) }
+  }
+
+  return (
+    <main className="workspace">
+      <div className="container">
+        <div className="toolbar-row">
+          <div>
+            <button className="btn-secondary" onClick={onBack} style={{marginBottom:10}}>← Back to sessions</button>
+            <div className="small">Session: {session.createdLabel}</div>
+          </div>
+          <div className="model-toggle">
+            <span style={{alignSelf:'center', fontSize:13, color:'#555', marginRight:6}}>Body model:</span>
+            <button className={modelType==='male'?'active':''} onClick={()=>switchModel('male')}>Male</button>
+            <button className={modelType==='female'?'active':''} onClick={()=>switchModel('female')}>Female</button>
+          </div>
+        </div>
+
+        <div className="workspace-grid">
+          <div className="panel">
+            <div className="panel-head">
+              <div>
+                <h3>1. Mark Pain Area(s)</h3>
+                <p>Rotate/zoom the 3D model and click exact pain points. Add multiple points if needed.</p>
+              </div>
+            </div>
+            <div className="panel-body body-wrap">
+              <div className="body-instruction"><strong>Tip:</strong> Drag to rotate, scroll to zoom, click to mark. Rotate to another side and click again for multiple pain areas.</div>
+              <div className="model-wrap" onContextMenu={(e)=>e.preventDefault()}>
+                <model-viewer ref={viewerRef} style={{width:'100%',height:'520px',background:'#f8f8f8'}}></model-viewer>
+                {markers.map((m, i) => (m.pos && m.normal ? (
+                  <div key={m.id} style={{display:'none'}} />
+                ) : null))}
+                {!modelLoaded && <div className="model-loading">Loading 3D model...</div>}
+              </div>
+              <div className="selected-readout" style={{width:'100%'}}>
+                <div>
+                  <div className="label">Marked pain points</div>
+                  <div className="value"><span>{markers.length}</span> point(s)</div>
+                </div>
+                {markers.length>0 && <button className="clear-btn" onClick={clearMarkers}>Clear all</button>}
+              </div>
+              {markers.length>0 && (
+                <div className="marker-list">
+                  {markers.map((m,i)=>(<span className="marker-chip" key={m.id}>Point {i+1} <button onClick={()=>removeMarker(m.id)}>×</button></span>))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="panel consult-panel">
+            <div className="panel-head">
+              <div>
+                <h3>2. Describe Your Concern</h3>
+                <p>Share symptoms by text or voice. Marked snapshots are sent to AI.</p>
+              </div>
+            </div>
+            <div className="panel-body">
+              <div className="context-box">
+                <div className="row"><span className="k">Model:</span><span className="v">{modelType === 'female' ? 'Female' : 'Male'}</span></div>
+                <div className="row"><span className="k">Marked points:</span><span className={`v ${markers.length?'red':''}`}>{markers.length} (snapshots captured)</span></div>
+                <div className="row"><span className="k">Will be sent:</span><span className="v">Marked body snapshot(s) + your message</span></div>
+              </div>
+
+              <div className="chat-log" ref={chatRef}>
+                {messages.map((m,i)=>(<div key={i} className={`msg ${m.role}`}><div className="msg-meta">{m.role==='user'?'You':'Revora Coach'}</div>{m.text}</div>))}
+                {loading && <div className="msg assistant"><div className="msg-meta">Revora Coach</div><div className="typing"><span></span><span></span><span></span></div></div>}
+              </div>
+
+              <div className="controls">
+                <button className={`toggle ${voiceReply?'on':''}`} onClick={()=>{ if(voiceReply) stopSpeaking(); setVoiceReply(v=>!v) }}><span className="indicator"></span>Voice reply {voiceReply?'ON':'OFF'}</button>
+                <button className={`mic-btn ${listening?'listening':''}`} onClick={toggleListen} disabled={!voiceSupported.stt}>{listening?'● Listening... (click to stop)':(voiceSupported.stt?'🎤 Speak (STT)':'STT not supported')}</button>
+                {voiceSupported.tts && <button className="toggle" onClick={stopSpeaking}>Stop voice</button>}
+              </div>
+
+              <div className="input-row">
+                <textarea value={input} onChange={e=>setInput(e.target.value)} placeholder={markers.length?"Describe the issue (pain level, when it started, what makes it worse, etc.)":"Mark pain point(s) on the 3D model first, then describe your concern..."} onKeyDown={(e)=>{ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); send(); } }} />
+                <button className="send-btn" onClick={send} disabled={loading}>{loading?'Sending...':'Send'}</button>
+              </div>
+
+              <div className="disclaimer"><strong>Medical notice:</strong> Revora Coach provides general, educational guidance and is not a diagnosis or a substitute for a licensed healthcare professional. For severe, sudden, worsening symptoms, numbness, chest pain, or post-surgical concerns, seek professional medical care immediately.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  )
+}
