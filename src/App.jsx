@@ -308,18 +308,22 @@ function SessionView({ session, onBack, onChange }) {
 
   const handleModelClick = async (event) => {
     if (!placing) return
-    // don't place dot when drawing (handled by canvas); but keep as fallback if no drawing
     const viewer = getViewer(); if (!viewer) return
     const rect = viewer.getBoundingClientRect()
     const x = event.clientX - rect.left
     const y = event.clientY - rect.top
+    const clientX = event.clientX
+    const clientY = event.clientY
     let hit = null
-    try { hit = viewer.positionAndNormalFromPoint ? viewer.positionAndNormalFromPoint(x,y) : null } catch(e){}
+    let surface = null
+    try { if (viewer.positionAndNormalFromPoint) hit = viewer.positionAndNormalFromPoint(clientX, clientY); } catch(e){}
+    try { if (viewer.surfaceFromPoint) surface = viewer.surfaceFromPoint(clientX, clientY); } catch(e){}
     setPendingMarker({
       id: uid(), x, y,
       pos: hit?.position || null,
       normal: hit?.normal || null,
-      fallback: !hit
+      surface: surface || null,
+      fallback: !hit && !surface
     })
   }
 
@@ -342,12 +346,98 @@ function SessionView({ session, onBack, onChange }) {
     const viewer = getViewer(); if (!viewer) return
     // make a marker position (center of drawing if no click point)
     let marker = pendingMarker
+    const rect = viewer.getBoundingClientRect()
     if (!marker) {
-      const rect = viewer.getBoundingClientRect()
-      marker = { id: uid(), x: rect.width/2, y: rect.height/2, pos:null, normal:null, fallback:true }
+      marker = { id: uid(), x: rect.width/2, y: rect.height/2, pos:null, normal:null, surface:null, fallback:true }
     }
+    // try to get 3D hit (position+normal) and surface
+    // NOTE: model-viewer expects client (viewport) coordinates
+    const tryHit = (px,py) => {
+      const clientX = rect.left + px;
+      const clientY = rect.top + py;
+      let pos=null, normal=null, surface=null;
+      try { if (typeof viewer.positionAndNormalFromPoint === 'function') { const hit = viewer.positionAndNormalFromPoint(clientX, clientY); if (hit) { pos=hit.position; normal=hit.normal; } } } catch(e) {}
+      try { if (typeof viewer.surfaceFromPoint === 'function') { surface = viewer.surfaceFromPoint(clientX, clientY); } } catch(e) {}
+      return {pos, normal, surface};
+    }
+    if (!marker.pos && !marker.surface) {
+      const candidates = [
+        [marker.x, marker.y],
+        [marker.x-8, marker.y], [marker.x+8, marker.y],
+        [marker.x, marker.y-8], [marker.x, marker.y+8],
+        [marker.x-16, marker.y], [marker.x+16, marker.y],
+        [marker.x, marker.y-16], [marker.x, marker.y+16],
+        [marker.x-30, marker.y-10], [marker.x+30, marker.y-10],
+        [marker.x-40, marker.y], [marker.x+40, marker.y],
+        [marker.x, marker.y-40], [marker.x, marker.y+40],
+      ]
+      // also scan a small grid around center of viewer
+      for (let gx=0.25; gx<=0.75; gx+=0.1) {
+        for (let gy=0.2; gy<=0.8; gy+=0.1) {
+          candidates.push([rect.width*gx, rect.height*gy]);
+        }
+      }
+      for (const [px,py] of candidates) {
+        const hit = tryHit(px,py);
+        if (hit.pos || hit.surface) {
+          marker = { ...marker, pos: hit.pos || marker.pos, normal: hit.normal || marker.normal, surface: hit.surface || null, fallback:false };
+          break;
+        }
+      }
+    } else {
+      const cx = rect.left + marker.x;
+      const cy = rect.top + marker.y;
+      if (!marker.surface) {
+        try { if (typeof viewer.surfaceFromPoint === 'function') marker.surface = viewer.surfaceFromPoint(cx, cy); } catch(e) {}
+      }
+      if (!marker.pos) {
+        try { if (typeof viewer.positionAndNormalFromPoint === 'function') { const hit = viewer.positionAndNormalFromPoint(cx, cy); if (hit) { marker.pos = hit.position; marker.normal = hit.normal; } } } catch(e) {}
+      }
+    }
+
+    // capture drawing overlay as transparent PNG (downscaled for storage)
+    const dc = drawCanvasRef.current
+    let drawingDataUrl = null
+    let drawW = Math.round(rect.width)
+    let drawH = Math.round(rect.height)
+    if (dc && hasDrawing) {
+      // downscale for storage/perf
+      const maxW = 600
+      const sc = Math.min(1, maxW / dc.width)
+      const tmp = document.createElement('canvas')
+      tmp.width = Math.round(dc.width * sc); tmp.height = Math.round(dc.height * sc)
+      tmp.getContext('2d').drawImage(dc, 0, 0, tmp.width, tmp.height)
+      drawingDataUrl = tmp.toDataURL('image/png')
+      drawW = dc.width; drawH = dc.height // keep original display size for alignment
+    }
+
     const imageDataUrl = await captureSnapshot(marker, true)
-    const m = { ...marker, imageDataUrl, createdAt: nowStr(), color: drawColor }
+    // capture camera orbit for fallback
+    let cameraOrbit = null
+    try { if (viewer.getCameraOrbit) { const o = viewer.getCameraOrbit(); cameraOrbit = {theta:o.theta, phi:o.phi, radius:o.radius}; } } catch(e) {}
+
+    // debug
+    const debug = {
+      hasPosFn: typeof viewer.positionAndNormalFromPoint,
+      hasSurfaceFn: typeof viewer.surfaceFromPoint,
+      viewerLoaded: viewer.loaded,
+      rectW: rect.width, rectH: rect.height,
+      markerX: marker.x, markerY: marker.y
+    }
+
+    const m = {
+      ...marker,
+      imageDataUrl,
+      drawingDataUrl,
+      drawW, drawH,
+      // anchor in canvas coords
+      anchorX: marker.x,
+      anchorY: marker.y,
+      cameraOrbit,
+      createdAt: nowStr(),
+      color: drawColor,
+      _debug: debug
+    }
     setMarkers(prev => [...prev, m])
     viewer.setAttribute('camera-controls','')
     setPendingMarker(null)
@@ -489,14 +579,48 @@ function SessionView({ session, onBack, onChange }) {
               <div className="body-instruction"><strong>Tip:</strong> Drag to rotate, scroll to zoom, click to mark. Rotate to another side and click again for multiple pain areas.</div>
               <div className="model-wrap" onContextMenu={(e)=>e.preventDefault()} style={{cursor: placing ? 'crosshair' : 'grab'}}>
                 <model-viewer ref={viewerRef} style={{width:'100%',height:'560px',background:'#f8f8f8'}}>
-                  {markers.map((m,i)=> m.pos && m.normal ? (
+                  {markers.map((m,i)=> (m.pos && m.normal) || m.surface ? (
                     <button key={m.id} slot={`hotspot-m${i}`} className="hotspot"
-                      data-position={`${m.pos.x}m ${m.pos.y}m ${m.pos.z}m`}
-                      data-normal={`${m.normal.x}m ${m.normal.y}m ${m.normal.z}m`}>
-                      <span className="hotspot-dot" style={{background: m.color || '#c1121f'}}></span>
+                      {...(m.surface ? {'data-surface': m.surface} : {})}
+                      {...(!m.surface && m.pos ? {'data-position': `${m.pos.x}m ${m.pos.y}m ${m.pos.z}m`} : {})}
+                      {...(!m.surface && m.normal ? {'data-normal': `${m.normal.x}m ${m.normal.y}m ${m.normal.z}m`} : {})}
+                      style={{background:'transparent', border:'none', padding:0, pointerEvents:'none'}}>
+                      {m.drawingDataUrl ? (
+                        <div style={{position:'relative', width:0, height:0, pointerEvents:'none'}}>
+                          <img
+                            src={m.drawingDataUrl}
+                            alt=""
+                            style={{
+                              position:'absolute',
+                              left: -(m.anchorX ?? m.x ?? 0),
+                              top: -(m.anchorY ?? m.y ?? 0),
+                              width: (m.drawW || 400),
+                              height: (m.drawH || 560),
+                              maxWidth:'none',
+                              pointerEvents:'none',
+                              opacity: 0.95
+                            }}
+                          />
+                          <span className="hotspot-dot" style={{background: m.color || '#c1121f', position:'absolute', left:-9, top:-9}}></span>
+                        </div>
+                      ) : (
+                        <span className="hotspot-dot" style={{background: m.color || '#c1121f'}}></span>
+                      )}
                     </button>
                   ) : null)}
                 </model-viewer>
+
+                {/* static fallback overlay for saved marks without 3D anchor (visible when not placing) */}
+                {!placing && markers.filter(m => !(m.pos && m.normal) && !m.surface && m.drawingDataUrl).map((m,i) => (
+                  <img key={'ov-'+m.id}
+                    src={m.drawingDataUrl}
+                    alt=""
+                    style={{
+                      position:'absolute', left:0, top:0, width:'100%', height:'100%',
+                      pointerEvents:'none', opacity:0.95
+                    }}
+                  />
+                ))}
 
                 {/* drawing canvas overlay */}
                 <canvas
