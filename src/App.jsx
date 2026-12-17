@@ -28,6 +28,8 @@ export default function App() {
   const [authErr, setAuthErr] = useState('')
   const [sessions, setSessions] = useState([])
   const [current, setCurrent] = useState(null)
+  const [showNewSession, setShowNewSession] = useState(false)
+  const [newModelType, setNewModelType] = useState('male')
 
   useEffect(() => { if (user) { setSessions(loadSessions(user.email)); setView('sessions') } }, [user])
 
@@ -49,12 +51,16 @@ export default function App() {
   }
 
   const createSession = () => {
-    const s = { id: uid(), createdAt: new Date().toISOString(), createdLabel: nowStr(), modelType: 'male', markers: [], messages: [
-      { role: 'assistant', text: "Welcome to your Revora session. Choose a body model, rotate it, and click the exact area of discomfort. Add one or more marked points (from different angles if needed), then describe your concern." }
+    setNewModelType('male')
+    setShowNewSession(true)
+  }
+  const startSession = () => {
+    const s = { id: uid(), createdAt: new Date().toISOString(), createdLabel: nowStr(), modelType: newModelType, markers: [], messages: [
+      { role: 'assistant', text: `Welcome to your Revora session (${newModelType} body model). Rotate the model, lock the view, place a marker on the pain area, then click Done. Add more markers from other angles if needed, then describe your concern.` }
     ] }
     const next = [s, ...sessions]
     setSessions(next); saveSessions(user.email, next)
-    setCurrent(s); setView('session')
+    setCurrent(s); setView('session'); setShowNewSession(false)
   }
   const openSession = (s) => { setCurrent(s); setView('session') }
   const deleteSession = (id) => {
@@ -130,6 +136,23 @@ export default function App() {
               </div>
               <button className="btn-primary" style={{width:'auto'}} onClick={createSession}>+ Create new session</button>
             </div>
+
+            {showNewSession && (
+              <div className="panel" style={{marginBottom:24}}>
+                <div className="panel-head"><div><h3>New Session</h3><p>Select body model before starting.</p></div></div>
+                <div className="panel-body">
+                  <div style={{fontSize:13, fontWeight:600, marginBottom:10, color:'#222'}}>Choose model</div>
+                  <div className="model-toggle" style={{marginBottom:18}}>
+                    <button className={newModelType==='male'?'active':''} onClick={()=>setNewModelType('male')}>Male</button>
+                    <button className={newModelType==='female'?'active':''} onClick={()=>setNewModelType('female')}>Female</button>
+                  </div>
+                  <div style={{display:'flex', gap:10, flexWrap:'wrap'}}>
+                    <button className="btn-primary" style={{width:'auto'}} onClick={startSession}>Start session</button>
+                    <button className="btn-secondary" onClick={()=>setShowNewSession(false)}>Cancel</button>
+                  </div>
+                </div>
+              </div>
+            )}
             {sessions.length === 0 ? (
               <div className="empty">No sessions yet. Create a new session to begin.</div>
             ) : (
@@ -181,6 +204,8 @@ function SessionView({ session, onBack, onChange }) {
   const [listening, setListening] = useState(false)
   const [voiceSupported, setVoiceSupported] = useState({ stt: false, tts: false })
   const [modelLoaded, setModelLoaded] = useState(false)
+  const [placing, setPlacing] = useState(false) // lock rotation, allow placing dot
+  const [pendingMarker, setPendingMarker] = useState(null)
   const chatRef = useRef(null)
   const recognitionRef = useRef(null)
   const viewerRef = useRef(null)
@@ -237,6 +262,7 @@ function SessionView({ session, onBack, onChange }) {
   }
 
   const handleModelClick = async (event) => {
+    if (!placing) return
     const viewer = getViewer(); if (!viewer) return
     const rect = viewer.getBoundingClientRect()
     const x = event.clientX - rect.left
@@ -244,30 +270,58 @@ function SessionView({ session, onBack, onChange }) {
     let hit = null
     try { hit = viewer.positionAndNormalFromPoint ? viewer.positionAndNormalFromPoint(x,y) : null } catch(e){}
     if (!hit) return // only mark actual body surface
-    const marker = { id: uid(), x, y, pos: hit.position, normal: hit.normal }
-    // capture image for this marker from current view
-    const imageDataUrl = await captureSnapshot(marker)
-    const m = { ...marker, imageDataUrl, createdAt: nowStr() }
-    setMarkers(prev => [...prev, m])
+    setPendingMarker({ id: uid(), x, y, pos: hit.position, normal: hit.normal })
   }
 
+  const startPlacing = () => {
+    const viewer = getViewer()
+    if (viewer) viewer.removeAttribute('camera-controls') // lock rotation
+    setPendingMarker(null)
+    setPlacing(true)
+  }
+  const cancelPlacing = () => {
+    const viewer = getViewer()
+    if (viewer) viewer.setAttribute('camera-controls','')
+    setPendingMarker(null)
+    setPlacing(false)
+  }
+  const confirmMarker = async () => {
+    if (!pendingMarker) return
+    const imageDataUrl = await captureSnapshot(pendingMarker)
+    const m = { ...pendingMarker, imageDataUrl, createdAt: nowStr() }
+    setMarkers(prev => [...prev, m])
+    const viewer = getViewer()
+    if (viewer) viewer.setAttribute('camera-controls','')
+    setPendingMarker(null)
+    setPlacing(false)
+  }
+
+  // set model src when type changes
   useEffect(() => {
     const viewer = getViewer(); if (!viewer) return
-    // set attributes
+    setModelLoaded(false)
     viewer.setAttribute('src', MODELS[modelType])
     viewer.setAttribute('alt', `${modelType} 3D body model`)
-    viewer.setAttribute('camera-controls','')
     viewer.setAttribute('shadow-intensity','0.7')
     viewer.setAttribute('exposure','0.95')
-    viewer.setAttribute('camera-orbit','0deg 85deg 2.6m')
-    viewer.setAttribute('min-camera-orbit','auto auto 1.8m')
-    viewer.setAttribute('max-camera-orbit','auto auto 4.5m')
-    viewer.setAttribute('field-of-view','30deg')
+    viewer.setAttribute('camera-orbit','0deg 75deg 4.2m')
+    viewer.setAttribute('min-camera-orbit','auto auto 3.2m')
+    viewer.setAttribute('max-camera-orbit','auto auto 6m')
+    viewer.setAttribute('field-of-view','32deg')
     viewer.setAttribute('interaction-prompt','none')
-    // prevent context menu/download
+  }, [modelType])
+
+  // toggle camera controls based on placing
+  useEffect(() => {
+    const viewer = getViewer(); if (!viewer) return
+    if (!placing) viewer.setAttribute('camera-controls',''); else viewer.removeAttribute('camera-controls')
+  }, [placing])
+
+  // events
+  useEffect(() => {
+    const viewer = getViewer(); if (!viewer) return
     const prevent = (e) => e.preventDefault()
     viewer.addEventListener('contextmenu', prevent)
-
     const onLoad = () => setModelLoaded(true)
     viewer.addEventListener('load', onLoad)
     let down = null
@@ -276,7 +330,7 @@ function SessionView({ session, onBack, onChange }) {
     viewer.addEventListener('pointerdown', onDown)
     viewer.addEventListener('pointerup', onUp)
     return () => { viewer.removeEventListener('contextmenu', prevent); viewer.removeEventListener('load', onLoad); viewer.removeEventListener('pointerdown', onDown); viewer.removeEventListener('pointerup', onUp) }
-  }, [modelType, markers]) // eslint-disable-line
+  }, [placing, pendingMarker, markers, modelType]) // eslint-disable-line
 
   const removeMarker = (id) => setMarkers(prev => prev.filter(m=>m.id!==id))
   const clearMarkers = () => setMarkers([])
@@ -302,8 +356,8 @@ function SessionView({ session, onBack, onChange }) {
       const res = await fetch('/api/chat', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({
-          bodyPart: `User-marked pain area(s) on ${modelType} 3D body model (${markers.length} point(s), marked with red circles).`,
-          userMessage: text,
+          bodyPart: `User-marked pain area(s) on ${modelType} 3D body model (${modelType} patient, ${markers.length} point(s), marked with red circles).`,
+          userMessage: `[Patient model: ${modelType}] ${text}`,
           imageDataUrl: allImages[0] || null,
           images: allImages, // extra images
           messages: history.map(m=>({role:m.role, content:m.text}))
@@ -345,19 +399,45 @@ function SessionView({ session, onBack, onChange }) {
             </div>
             <div className="panel-body body-wrap">
               <div className="body-instruction"><strong>Tip:</strong> Drag to rotate, scroll to zoom, click to mark. Rotate to another side and click again for multiple pain areas.</div>
-              <div className="model-wrap" onContextMenu={(e)=>e.preventDefault()}>
-                <model-viewer ref={viewerRef} style={{width:'100%',height:'520px',background:'#f8f8f8'}}></model-viewer>
-                {markers.map((m, i) => (m.pos && m.normal ? (
-                  <div key={m.id} style={{display:'none'}} />
-                ) : null))}
+              <div className="model-wrap" onContextMenu={(e)=>e.preventDefault()} style={{cursor: placing ? 'crosshair' : 'grab'}}>
+                <model-viewer ref={viewerRef} style={{width:'100%',height:'560px',background:'#f8f8f8'}}>
+                  {markers.map((m,i)=> m.pos && m.normal ? (
+                    <button key={m.id} slot={`hotspot-m${i}`} className="hotspot"
+                      data-position={`${m.pos.x}m ${m.pos.y}m ${m.pos.z}m`}
+                      data-normal={`${m.normal.x}m ${m.normal.y}m ${m.normal.z}m`}>
+                      <span className="hotspot-dot"></span>
+                    </button>
+                  ) : null)}
+                  {pendingMarker && pendingMarker.pos && pendingMarker.normal && (
+                    <button slot="hotspot-pending" className="hotspot"
+                      data-position={`${pendingMarker.pos.x}m ${pendingMarker.pos.y}m ${pendingMarker.pos.z}m`}
+                      data-normal={`${pendingMarker.normal.x}m ${pendingMarker.normal.y}m ${pendingMarker.normal.z}m`}>
+                      <span className="hotspot-dot pending"></span>
+                    </button>
+                  )}
+                </model-viewer>
                 {!modelLoaded && <div className="model-loading">Loading 3D model...</div>}
+                {placing && <div className="lock-banner">{pendingMarker ? 'Marker placed. Click “Done” to save, or click another spot to move it.' : 'View locked. Click on the body to place a marker.'}</div>}
               </div>
+
+              <div style={{display:'flex', gap:10, flexWrap:'wrap', marginTop:14, width:'100%'}}>
+                {!placing ? (
+                  <button className="btn-primary" style={{width:'auto'}} onClick={startPlacing}>Lock view & place marker</button>
+                ) : (
+                  <>
+                    <button className="btn-primary" style={{width:'auto'}} onClick={confirmMarker} disabled={!pendingMarker}>Done (save marker)</button>
+                    <button className="btn-secondary" onClick={cancelPlacing}>Cancel</button>
+                  </>
+                )}
+                {markers.length>0 && !placing && <button className="btn-secondary" onClick={clearMarkers}>Clear all</button>}
+              </div>
+
               <div className="selected-readout" style={{width:'100%'}}>
                 <div>
                   <div className="label">Marked pain points</div>
-                  <div className="value"><span>{markers.length}</span> point(s)</div>
+                  <div className="value"><span>{markers.length}</span> point(s) saved</div>
                 </div>
-                {markers.length>0 && <button className="clear-btn" onClick={clearMarkers}>Clear all</button>}
+                <div className="small">{placing ? 'Rotation locked for marker placement' : 'Rotate model freely, then lock to place a marker'}</div>
               </div>
               {markers.length>0 && (
                 <div className="marker-list">

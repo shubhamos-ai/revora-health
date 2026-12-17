@@ -165,3 +165,5 @@ input,textarea{font:inherit;color:inherit;background:transparent;border:none;out
 .marker-chip button{color:var(--red);font-weight:700}
 .toolbar-row{display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
 .small{font-size:12px;color:#666}
+.lock-banner{position:absolute;left:16px;right:16px;bottom:16px;background:rgba(17,17,17,0.92);color:#fff;padding:12px 14px;font-size:13px;border-left:4px solid #c1121f}
+.hotspot-dot.pending{background:#111;box-shadow:0 0 0 3px rgba(0,0,0,0.2),0 4px 12px rgba(0,0,0,0.2)}
