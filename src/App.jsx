@@ -473,8 +473,7 @@ function SessionView({ session, onBack, onChange }) {
           </div>
           <div className="model-toggle">
             <span style={{alignSelf:'center', fontSize:13, color:'#555', marginRight:6}}>Body model:</span>
-            <button className={modelType==='male'?'active':''} onClick={()=>switchModel('male')}>Male</button>
-            <button className={modelType==='female'?'active':''} onClick={()=>switchModel('female')}>Female</button>
+            <span style={{padding:'10px 16px', border:'1px solid #111', background:'#111', color:'#fff', fontWeight:600, fontSize:13}}>{modelType === 'female' ? 'Female' : 'Male'} (locked)</span>
           </div>
         </div>
 
@@ -595,8 +594,23 @@ function SessionView({ session, onBack, onChange }) {
                 <div className="small">{placing ? 'Rotation locked for marker placement' : 'Rotate model freely, then lock to place a marker'}</div>
               </div>
               {markers.length>0 && (
-                <div className="marker-list">
-                  {markers.map((m,i)=>(<span className="marker-chip" key={m.id}>Point {i+1} <button onClick={()=>removeMarker(m.id)}>×</button></span>))}
+                <div style={{width:'100%', marginTop:12}}>
+                  <div style={{fontSize:12, fontWeight:700, color:'#333', marginBottom:8}}>SAVED MARKS (visible on body snapshot)</div>
+                  <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(140px, 1fr))', gap:10}}>
+                    {markers.map((m,i)=>(
+                      <div key={m.id} style={{border:'1px solid #ddd', background:'#fff'}}>
+                        {m.imageDataUrl ? (
+                          <img src={m.imageDataUrl} alt={`Pain point ${i+1}`} style={{width:'100%', height:120, objectFit:'cover', display:'block', background:'#f8f8f8'}} />
+                        ) : (
+                          <div style={{height:120, display:'grid', placeItems:'center', color:'#777', fontSize:12}}>No snapshot</div>
+                        )}
+                        <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', padding:'8px 10px', fontSize:12}}>
+                          <span><span style={{display:'inline-block',width:10,height:10,borderRadius:'50%',background:m.color||'#c1121f',marginRight:6,verticalAlign:'middle'}}></span>Point {i+1}</span>
+                          <button onClick={()=>removeMarker(m.id)} style={{color:'#c1121f', fontWeight:700}}>Remove</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
