@@ -13,6 +13,50 @@ function loadUsers() {
 }
 function saveUsers(u) { localStorage.setItem('revora_users', JSON.stringify(u)) }
 function sessionsKey(email) { return `revora_sessions_${email.toLowerCase()}` }
+
+function renderInline(text) {
+  // bold **text**
+  const parts = []
+  let rest = text
+  let key = 0
+  while (rest.length) {
+    const m = rest.match(/\*\*(.+?)\*\*/)
+    if (!m) { parts.push(rest); break }
+    if (m.index > 0) parts.push(rest.slice(0, m.index))
+    parts.push(<strong key={key++}>{m[1]}</strong>)
+    rest = rest.slice(m.index + m[0].length)
+  }
+  return parts
+}
+
+function FormattedMessage({ text }) {
+  const lines = String(text || '').split('\n')
+  const blocks = []
+  let list = []
+  const flushList = () => { if (list.length) { blocks.push({type:'ul', items:list}); list=[] } }
+  for (let raw of lines) {
+    const line = raw.trimEnd()
+    if (!line.trim()) { flushList(); continue }
+    const h = line.match(/^(#{1,3})\s+(.*)/)
+    if (h) { flushList(); blocks.push({type:'h', level:h[1].length, text:h[2]}); continue }
+    const li = line.match(/^[-*]\s+(.*)/) || line.match(/^\d+[.)]\s+(.*)/)
+    if (li) { list.push(li[1]); continue }
+    flushList(); blocks.push({type:'p', text:line})
+  }
+  flushList()
+  return (
+    <div className="fmt-msg">
+      {blocks.map((b,i) => {
+        if (b.type==='h') {
+          const Tag = b.level===1 ? 'h4' : b.level===2 ? 'h5' : 'h6'
+          return <Tag key={i} style={{margin:'10px 0 6px', color:'#111'}}>{renderInline(b.text)}</Tag>
+        }
+        if (b.type==='ul') return <ul key={i} style={{margin:'6px 0 8px 18px'}}>{b.items.map((it,j)=><li key={j} style={{marginBottom:4}}>{renderInline(it)}</li>)}</ul>
+        return <p key={i} style={{margin:'6px 0'}}>{renderInline(b.text)}</p>
+      })}
+    </div>
+  )
+}
 function loadSessions(email) {
   try { return JSON.parse(localStorage.getItem(sessionsKey(email)) || '[]') } catch { return [] }
 }
@@ -219,6 +263,7 @@ function SessionView({ session, onBack, onChange }) {
   const [drawColor, setDrawColor] = useState('#e53935')
   const [brushSize, setBrushSize] = useState(6)
   const [hasDrawing, setHasDrawing] = useState(false)
+  const [tool, setTool] = useState('draw') // draw | erase
   const chatRef = useRef(null)
   const recognitionRef = useRef(null)
   const viewerRef = useRef(null)
@@ -520,26 +565,27 @@ function SessionView({ session, onBack, onChange }) {
     const text = input.trim()
     if (!text || loading) return
     if (markers.length === 0) {
-      setMessages(prev => [...prev, { role:'assistant', text:'Please click on the 3D model to mark at least one pain area (you can rotate and add multiple points), then describe your concern.' }])
+      setMessages(prev => [...prev, { role:'assistant', text:'Please mark at least one pain area on the 3D model (lock view, draw/mark, then Done), then describe your concern.' }])
       return
     }
-    const userMsg = { role:'user', text:`Body model: ${modelType}\nMarked pain points: ${markers.length}\nMessage: ${text}` }
+    const displayText = text
+    const aiText = `Body model: ${modelType}\nMarked pain points: ${markers.length}\nMessage: ${text}`
+    const userMsg = { role:'user', text: displayText, aiText }
     const history = [...messages, userMsg]
     setMessages(history); setInput(''); setLoading(true)
     try {
-      // send up to 2 marker images (screenshots) to keep payload small
-      const images = markers.map(m=>m.imageDataUrl).filter(Boolean).slice(0,2)
-      // also capture a current overview shot with all markers
+      // send marker snapshots (these include the painted marks) + current overview
+      const markerImages = markers.map(m=>m.imageDataUrl).filter(Boolean).slice(0,3)
       const overview = await captureSnapshot(null)
-      const allImages = overview ? [overview, ...images.filter(i=>i!==overview)].slice(0,2) : images
+      const allImages = [overview, ...markerImages].filter(Boolean).slice(0,3)
       const res = await fetch('/api/chat', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({
-          bodyPart: `User-marked pain area(s) on ${modelType} 3D body model (${modelType} patient, ${markers.length} point(s), marked with red circles).`,
+          bodyPart: `User-marked pain area(s) on ${modelType} 3D body model (${modelType} patient, ${markers.length} point(s), marked/painted by user).`,
           userMessage: `[Patient model: ${modelType}] ${text}`,
           imageDataUrl: allImages[0] || null,
-          images: allImages, // extra images
-          messages: history.map(m=>({role:m.role, content:m.text}))
+          images: allImages,
+          messages: history.map(m=>({role:m.role, content: m.aiText || m.text}))
         })
       })
       const data = await res.json()
@@ -651,14 +697,17 @@ function SessionView({ session, onBack, onChange }) {
                     const x = e.clientX - rect.left; const y = e.clientY - rect.top;
                     const ctx = c.getContext('2d');
                     const last = drawingRef.current.last || {x,y};
-                    ctx.strokeStyle = drawColor;
-                    ctx.lineWidth = brushSize;
+                    ctx.save();
+                    ctx.globalCompositeOperation = tool === 'erase' ? 'destination-out' : 'source-over';
+                    ctx.strokeStyle = tool === 'erase' ? 'rgba(0,0,0,1)' : drawColor;
+                    ctx.lineWidth = tool === 'erase' ? Math.max(brushSize * 2, 12) : brushSize;
                     ctx.lineCap = 'round';
                     ctx.lineJoin = 'round';
                     ctx.beginPath();
                     ctx.moveTo(last.x, last.y);
                     ctx.lineTo(x, y);
                     ctx.stroke();
+                    ctx.restore();
                     drawingRef.current.last = {x,y};
                     if (Math.abs(x - drawingRef.current.start.x) > 2 || Math.abs(y - drawingRef.current.start.y) > 2) drawingRef.current.moved = true;
                     if (!hasDrawing) setHasDrawing(true);
@@ -669,7 +718,14 @@ function SessionView({ session, onBack, onChange }) {
                     if (c) { const rect=c.getBoundingClientRect(); const x=e.clientX-rect.left; const y=e.clientY-rect.top;
                       // if just a dot click, draw a dot
                       if (!drawingRef.current.moved) {
-                        const ctx=c.getContext('2d'); ctx.fillStyle=drawColor; ctx.beginPath(); ctx.arc(x,y,Math.max(3,brushSize/2),0,Math.PI*2); ctx.fill(); setHasDrawing(true);
+                        const ctx=c.getContext('2d');
+                        ctx.save();
+                        ctx.globalCompositeOperation = tool === 'erase' ? 'destination-out' : 'source-over';
+                        ctx.fillStyle = tool === 'erase' ? 'rgba(0,0,0,1)' : drawColor;
+                        const r = tool === 'erase' ? Math.max(brushSize, 8) : Math.max(3,brushSize/2);
+                        ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+                        ctx.restore();
+                        setHasDrawing(true);
                       }
                     }
                     drawingRef.current = {drawing:false,last:null,moved:false,start:null};
@@ -696,15 +752,22 @@ function SessionView({ session, onBack, onChange }) {
 
               {placing && (
                 <div style={{width:'100%', marginTop:12, padding:'12px 14px', border:'1px solid #e3e3e3', background:'#fafafa'}}>
-                  <div style={{fontSize:12, fontWeight:700, marginBottom:8, color:'#333'}}>MARKER COLOR (VIBGYOR)</div>
+                  <div style={{display:'flex', justifyContent:'space-between', gap:12, alignItems:'center', marginBottom:10, flexWrap:'wrap'}}>
+                    <div style={{fontSize:12, fontWeight:700, color:'#333'}}>MARKER TOOL</div>
+                    <div style={{display:'flex', gap:8}}>
+                      <button onClick={()=>setTool('draw')} style={{padding:'8px 12px', border:'1px solid ' + (tool==='draw'?'#111':'#ccc'), background: tool==='draw'?'#111':'#fff', color: tool==='draw'?'#fff':'#333', fontSize:12, fontWeight:600}}>Draw</button>
+                      <button onClick={()=>setTool('erase')} style={{padding:'8px 12px', border:'1px solid ' + (tool==='erase'?'#111':'#ccc'), background: tool==='erase'?'#111':'#fff', color: tool==='erase'?'#fff':'#333', fontSize:12, fontWeight:600}}>Eraser</button>
+                    </div>
+                  </div>
+                  <div style={{fontSize:12, fontWeight:700, marginBottom:8, color:'#333'}}>COLOR (VIBGYOR)</div>
                   <div style={{display:'flex', gap:8, flexWrap:'wrap', alignItems:'center'}}>
                     {VIBGYOR.map(c => (
-                      <button key={c.name} onClick={() => setDrawColor(c.value)} title={c.name}
-                        style={{width:28, height:28, borderRadius:'50%', background:c.value, border: drawColor===c.value ? '3px solid #111' : '2px solid #fff', boxShadow:'0 0 0 1px #bbb', cursor:'pointer'}} />
+                      <button key={c.name} onClick={() => { setDrawColor(c.value); setTool('draw'); }} title={c.name}
+                        style={{width:28, height:28, borderRadius:'50%', background:c.value, border: drawColor===c.value && tool==='draw' ? '3px solid #111' : '2px solid #fff', boxShadow:'0 0 0 1px #bbb', cursor:'pointer'}} />
                     ))}
-                    <span style={{fontSize:12, color:'#666', marginLeft:8}}>{VIBGYOR.find(c=>c.value===drawColor)?.name || 'Color'}</span>
-                    <label style={{fontSize:12, color:'#666', marginLeft:'auto', display:'flex', alignItems:'center', gap:8}}>Brush
-                      <input type="range" min="3" max="18" value={brushSize} onChange={e=>setBrushSize(Number(e.target.value))} />
+                    <span style={{fontSize:12, color:'#666', marginLeft:8}}>{tool==='erase' ? 'Eraser' : (VIBGYOR.find(c=>c.value===drawColor)?.name || 'Color')}</span>
+                    <label style={{fontSize:12, color:'#666', marginLeft:'auto', display:'flex', alignItems:'center', gap:8}}>Size
+                      <input type="range" min="3" max="24" value={brushSize} onChange={e=>setBrushSize(Number(e.target.value))} />
                     </label>
                   </div>
                 </div>
@@ -755,7 +818,12 @@ function SessionView({ session, onBack, onChange }) {
               </div>
 
               <div className="chat-log" ref={chatRef}>
-                {messages.map((m,i)=>(<div key={i} className={`msg ${m.role}`}><div className="msg-meta">{m.role==='user'?'You':'Revora Coach'}</div>{m.text}</div>))}
+                {messages.map((m,i)=>(
+                  <div key={i} className={`msg ${m.role}`}>
+                    <div className="msg-meta">{m.role==='user'?'You':'Revora Coach'}</div>
+                    {m.role === 'assistant' ? <FormattedMessage text={m.text} /> : <div style={{whiteSpace:'pre-wrap'}}>{m.text}</div>}
+                  </div>
+                ))}
                 {loading && <div className="msg assistant"><div className="msg-meta">Revora Coach</div><div className="typing"><span></span><span></span><span></span></div></div>}
               </div>
 
